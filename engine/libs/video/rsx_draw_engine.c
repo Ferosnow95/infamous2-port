@@ -6290,17 +6290,33 @@ static int eng_gpu_light_blit(u32 location, u32 offset, u32 pitch, int dst_local
         s_gl.have |= 1u;
     }
     if (is_z && dst_offset == s_gl.spec_off) {
+        /* The depth copy beside the normals: the same rule as the normals above
+         * (Issue #38). The first depth buffer found at the address can be the
+         * game's 512x288 one too; with a wide picture (PS3RECOMP_ASPECT) the
+         * light pass then lit only a strip about 10% wide for that frame and
+         * the rest of the scene went black (a one-frame blink). Take the
+         * largest, the newest among equals. PS3RECOMP_ENG_GPU_LIGHT_NEWEST=1:
+         * the old rule (the first one found). */
+        static int znewest = -1;
+        if (znewest < 0) znewest = getenv("PS3RECOMP_ENG_GPU_LIGHT_NEWEST") ? 1 : 0;
+        u32 zbest = ENG_INVALID;
         for (u32 i = 0; i < g.n_zdepths; i++) {
-            eng_zdepth* z = &g.zdepths[i];
+            const eng_zdepth* z = &g.zdepths[i];
             if (!z->handle || z->location != location) continue;
             const u32 row = pitch ? pitch : z->w * 4u;
             if (offset < z->offset || offset >= z->offset + row) continue;
+            if (zbest == ENG_INVALID) { zbest = i; if (znewest) break; continue; }
+            const eng_zdepth* bz = &g.zdepths[zbest];
+            const u64 a = (u64)z->w * z->h, ba = (u64)bz->w * bz->h;
+            if (a > ba || (a == ba && z->stamp > bz->stamp)) zbest = i;
+        }
+        if (zbest != ENG_INVALID) {
+            eng_zdepth* z = &g.zdepths[zbest];
             const u32 snap = g.be->depth_snapshot(g.be->user, z->handle, z->w, z->h);
             if (!snap) return 0;
             if (s_gl.z_tex && g.be->texture_release) g.be->texture_release(g.be->user, s_gl.z_tex);
             s_gl.z_tex = snap;
             s_gl.have |= 2u;
-            break;
         }
     }
     if (s_gl.have == 3u) { s_gl.have = 0; s_gl.in_seq++; }
