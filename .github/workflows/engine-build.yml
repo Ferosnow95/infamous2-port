@@ -1,0 +1,65 @@
+# Builds the engine alone (Infamous2Recomp.exe + SDL2.dll), the way tools/rebuild_win.py
+# builds it on a PC with Visual Studio: clang-cl + Ninja, glslang with the static runtime.
+# No game files are used or produced: the engine has no lifted code.
+name: Engine build
+
+on:
+  push:
+    branches: [ engine-build ]
+  workflow_dispatch:
+
+jobs:
+  engine:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Ninja
+        run: choco install ninja -y --no-progress
+
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          cmake --version
+          ninja --version
+          & "C:\Program Files\LLVM\bin\clang-cl.exe" --version
+
+      - name: Fetch dependencies
+        shell: pwsh
+        run: .\tools\fetch_deps.ps1
+
+      - name: Build glslang
+        shell: pwsh
+        env:
+          PORT_LLVM: C:\Program Files\LLVM
+        run: python -I tools\build_deps.py
+
+      - name: Build the engine
+        shell: pwsh
+        env:
+          PORT_LLVM: C:\Program Files\LLVM
+          PORT_JOBS: "4"
+        run: python -I tools\rebuild_win.py --only port,engine
+
+      - name: Logs on failure
+        if: failure()
+        shell: pwsh
+        run: Get-ChildItem work\logs -ErrorAction SilentlyContinue | ForEach-Object { "==== $($_.Name)"; Get-Content $_.FullName -Tail 120 }
+
+      - name: Show the engine
+        shell: pwsh
+        run: Get-ChildItem work\port\build\Infamous2Recomp.exe, work\port\build\SDL2.dll | Format-Table Name, Length, LastWriteTime
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Infamous2-engine-win-x64
+          path: |
+            work/port/build/Infamous2Recomp.exe
+            work/port/build/Infamous2Recomp.pdb
+            work/port/build/SDL2.dll
+          if-no-files-found: error
