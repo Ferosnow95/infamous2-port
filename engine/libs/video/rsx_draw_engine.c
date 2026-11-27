@@ -8194,6 +8194,20 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
         float wbx[6] = { 0 }, wcb[4] = { 0 };   /* (dofov) a UI quad's position box and its clip box */
         if (s_hud_n) {
             if (g.frames != s_hud_frame) { s_hud_frame = g.frames; s_hud_slice++; s_hud_after = 0; }
+            /* A draw that tests and writes depth is the next frame's 3D scene, never a HUD piece. The
+             * composite's "every display-sized draw after me is the HUD" lasted until the host presented
+             * (g.frames above); when the title drew two frames between two presents, the second frame's
+             * scene and light passes were pinned into the 16:9 rectangle like the HUD, and that frame
+             * came out black but for a squeezed strip (a one-frame blink, wide pictures only).
+             * PS3RECOMP_WIDE_ZRESET=0: the old rule (the host's present alone ends the HUD). */
+            { static int zr = -1;
+              if (zr < 0) { const char* e = getenv("PS3RECOMP_WIDE_ZRESET"); zr = !(e && e[0] == '0'); }
+              if (zr && s_hud_after && rs.depth_test && rs.depth_write && zslot != ENG_INVALID) {
+                  s_hud_after = 0;
+                  static u32 said;
+                  if (said < 8u) { said++; fprintf(stderr, "[engine] aspect: frame %u: a depth-writing draw after the composite: "
+                                                   "a new frame's scene, the HUD rule ends (PS3RECOMP_WIDE_ZRESET)\n", g.frames); }
+              } }
             const eng_fp_memo* hfm = NULL; const eng_vp_memo* hvm = NULL;
             const u64 fk = eng_guest_programs(&hvm, &hfm) && hfm ? hfm->structural : 0;
             const u64 vk = hfm && hvm ? hvm->hash : 0;
