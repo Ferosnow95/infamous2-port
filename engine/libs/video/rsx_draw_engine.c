@@ -6254,6 +6254,18 @@ void rsx_draw_engine_gpu_light_data(const void* frame_be, const void* lights_be,
     pthread_mutex_unlock(&s_gl_lock);
 }
 
+/* PS3RECOMP_GPU_LIGHT_LOG=1 (diagnostic): what the GPU light and SSAO passes
+ * are given, logged whenever it changes (sizes, candidates, constants). */
+static int gl_log_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("PS3RECOMP_GPU_LIGHT_LOG"); on = e && *e == '1'; }
+    return on;
+}
+static u32 s_gl_log_n;
+#define GL_LOG(...) do { if (gl_log_on() && s_gl_log_n < 4000u) { s_gl_log_n++; \
+    fprintf(stderr, "[gl-log] frame %u ", g.frames); fprintf(stderr, __VA_ARGS__); } } while (0)
+
 /* At an NV3089 blit: is it one of the light job's inputs? Then take a GPU copy
  * of its source; returns 1 when the guest write-back can be skipped too. */
 static int eng_gpu_light_blit(u32 location, u32 offset, u32 pitch, int dst_local, u32 dst_offset)
@@ -6284,6 +6296,28 @@ static int eng_gpu_light_blit(u32 location, u32 offset, u32 pitch, int dst_local
             if (newest ? sf->stamp > bs->stamp : (a > ba || (a == ba && sf->stamp > bs->stamp))) best = i;
         }
         if (best == ENG_INVALID) return 0;
+        if (gl_log_on()) {
+            static u32 lw, lh, ln; u32 nc = 0;
+            for (u32 i = 0; i < g.n_surfaces; i++) {
+                const eng_surface* sf = &g.surfaces[i];
+                if (!sf->handle || sf->location != location || sf->fmt != RSX_BE_FMT_R8G8B8A8) continue;
+                const u32 row = pitch ? pitch : sf->w * 4u;
+                if (offset < sf->offset || offset >= sf->offset + row) continue;
+                nc++;
+            }
+            if (g.surfaces[best].w != lw || g.surfaces[best].h != lh || nc != ln) {
+                lw = g.surfaces[best].w; lh = g.surfaces[best].h; ln = nc;
+                GL_LOG("normals: src 0x%08X pitch %u -> %ux%u (%u candidate(s):", offset, pitch, lw, lh, nc);
+                for (u32 i = 0; i < g.n_surfaces; i++) {
+                    const eng_surface* sf = &g.surfaces[i];
+                    if (!sf->handle || sf->location != location || sf->fmt != RSX_BE_FMT_R8G8B8A8) continue;
+                    const u32 row = pitch ? pitch : sf->w * 4u;
+                    if (offset < sf->offset || offset >= sf->offset + row) continue;
+                    fprintf(stderr, " %ux%u@0x%08X stamp %u%s", sf->w, sf->h, sf->offset, sf->stamp, i == best ? "*" : "");
+                }
+                fprintf(stderr, ")\n");
+            }
+        }
         const u32 snap = g.be->color_snapshot(g.be->user, g.surfaces[best].handle);
         if (!snap) return 0;
         s_gl.n_tex = snap; s_gl.w = g.surfaces[best].w; s_gl.h = g.surfaces[best].h;
@@ -6309,6 +6343,21 @@ static int eng_gpu_light_blit(u32 location, u32 offset, u32 pitch, int dst_local
             const eng_zdepth* bz = &g.zdepths[zbest];
             const u64 a = (u64)z->w * z->h, ba = (u64)bz->w * bz->h;
             if (a > ba || (a == ba && z->stamp > bz->stamp)) zbest = i;
+        }
+        if (zbest != ENG_INVALID && gl_log_on()) {
+            static u32 lw, lh;
+            if (g.zdepths[zbest].w != lw || g.zdepths[zbest].h != lh) {
+                lw = g.zdepths[zbest].w; lh = g.zdepths[zbest].h;
+                GL_LOG("depth: src 0x%08X pitch %u -> %ux%u (", offset, pitch, lw, lh);
+                for (u32 i = 0; i < g.n_zdepths; i++) {
+                    const eng_zdepth* z = &g.zdepths[i];
+                    if (!z->handle || z->location != location) continue;
+                    const u32 row = pitch ? pitch : z->w * 4u;
+                    if (offset < z->offset || offset >= z->offset + row) continue;
+                    fprintf(stderr, " %ux%u@0x%08X stamp %u%s", z->w, z->h, z->offset, z->stamp, i == zbest ? "*" : "");
+                }
+                fprintf(stderr, ")\n");
+            }
         }
         if (zbest != ENG_INVALID) {
             eng_zdepth* z = &g.zdepths[zbest];
@@ -6400,6 +6449,13 @@ static int eng_gpu_ssao_run(void)
         fw = s_gs.fw; fh = s_gs.fh; hw = s_gs.hw; hh = s_gs.hh;
         pthread_mutex_unlock(&s_gl_lock);
         if (!have) return 0;
+        if (gl_log_on()) {
+            static u32 l[4];
+            if (fw != l[0] || fh != l[1] || hw != l[2] || hh != l[3]) {
+                l[0] = fw; l[1] = fh; l[2] = hw; l[3] = hh;
+                GL_LOG("ssao pass: seq %u full %ux%u half %ux%u inputs %ux%u\n", s_gl.in_seq, fw, fh, hw, hh, s_gl.w, s_gl.h);
+            }
+        }
         const u32 out = g.be->ssao_pass(g.be->user, s_gl.z_tex, s_gl.n_tex, c, bytes, fw, fh, hw, hh);
         if (!out) return 0;
         s_gs.out = out; s_gs.out_seq = s_gl.in_seq;
@@ -6470,6 +6526,15 @@ static u32 eng_gpu_light_texture(const rsx_dsp_texture* t)
         pthread_mutex_unlock(&s_gl_lock);
         if (!have) return 0;
         p.width = (float)s_gl.w; p.height = (float)s_gl.h;
+        if (gl_log_on()) {
+            static float lm0, lm5, lc; static u32 lw, lh;
+            const float d0 = lm0 != 0.0f ? p.m[0] / lm0 : 0.0f, d5 = lm5 != 0.0f ? p.m[5] / lm5 : 0.0f;
+            if (s_gl.w != lw || s_gl.h != lh || p.count != lc || d0 < 0.8f || d0 > 1.25f || d5 < 0.8f || d5 > 1.25f || p.count < 1.0f) {
+                GL_LOG("light pass: seq %u %ux%u count %.0f scale %.3f m0 %g m5 %g m8 %g m9 %g m12 %g m13 %g m14 %g\n",
+                       s_gl.in_seq, s_gl.w, s_gl.h, p.count, p.scale, p.m[0], p.m[5], p.m[8], p.m[9], p.m[12], p.m[13], p.m[14]);
+                lw = s_gl.w; lh = s_gl.h; lm0 = p.m[0]; lm5 = p.m[5]; lc = p.count;
+            }
+        }
         u32 spec = 0;
         const u32 diff = g.be->light_pass(g.be->user, s_gl.n_tex, s_gl.z_tex, s_gl.w, s_gl.h,
                                           &p, (u32)sizeof p, &spec);
@@ -6477,6 +6542,15 @@ static u32 eng_gpu_light_texture(const rsx_dsp_texture* t)
         s_gl.out_diff = diff; s_gl.out_spec = spec; s_gl.out_seq = s_gl.in_seq;
     }
     const u32 tex = want_spec ? s_gl.out_spec : s_gl.out_diff;
+    if (gl_log_on()) {
+        static u32 lw[2], lh[2], lr[2];
+        const int k = want_spec;
+        if (t->width != lw[k] || t->height != lh[k] || (t->remap & 0xFFFFu) != lr[k]) {
+            lw[k] = t->width; lh[k] = t->height; lr[k] = t->remap & 0xFFFFu;
+            GL_LOG("light read: %s %ux%u fmt 0x%X remap 0x%04X fp %016llx\n", k ? "spec" : "diff", t->width, t->height,
+                   t->format, lr[k], (unsigned long long)eng_current_fp_structural());
+        }
+    }
     const u32 view = g.be->surface_view ? g.be->surface_view(g.be->user, tex, t->remap & 0xFFFFu, t->format) : 0;
     return view ? view : tex;
 }
