@@ -8202,11 +8202,22 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
              * PS3RECOMP_WIDE_ZRESET=0: the old rule (the host's present alone ends the HUD). */
             { static int zr = -1;
               if (zr < 0) { const char* e = getenv("PS3RECOMP_WIDE_ZRESET"); zr = !(e && e[0] == '0'); }
-              if (zr && s_hud_after && rs.depth_test && rs.depth_write && zslot != ENG_INVALID) {
+              /* only a draw into a display-sized target: the HUD rule pins nothing else, and the
+               * title's other depth passes (the next frame's shadow maps) say nothing about it */
+              if (zr && s_hud_after && rs.depth_test && rs.depth_write && zslot != ENG_INVALID &&
+                  g.surfaces[target].w == g.width && g.surfaces[target].h == g.height) {
                   s_hud_after = 0;
-                  static u32 said;
-                  if (said < 8u) { said++; fprintf(stderr, "[engine] aspect: frame %u: a depth-writing draw after the composite: "
-                                                   "a new frame's scene, the HUD rule ends (PS3RECOMP_WIDE_ZRESET)\n", g.frames); }
+                  static u32 said, n_reset; static u32 last_report;
+                  n_reset++;
+                  if (said < 4u) { said++;
+                      fprintf(stderr, "[engine] aspect: frame %u: a depth-writing draw into the screen after the composite "
+                              "(fp %016llx, %u targets, target 0x%08X %ux%u): a new frame's scene, the HUD rule ends "
+                              "(PS3RECOMP_WIDE_ZRESET)\n", g.frames, (unsigned long long)eng_current_fp_structural(),
+                              n_targets, g.surfaces[target].offset, g.surfaces[target].w, g.surfaces[target].h); }
+                  if (g.frames - last_report >= 1000u) {
+                      if (last_report) fprintf(stderr, "[engine] aspect: HUD rule ended early %u time(s) in the last %u frames\n",
+                                               n_reset, g.frames - last_report);
+                      last_report = g.frames; n_reset = 0; }
               } }
             const eng_fp_memo* hfm = NULL; const eng_vp_memo* hvm = NULL;
             const u64 fk = eng_guest_programs(&hvm, &hfm) && hfm ? hfm->structural : 0;
