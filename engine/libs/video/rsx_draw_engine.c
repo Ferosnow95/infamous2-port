@@ -7275,6 +7275,7 @@ static int eng_wide_covers(const float* b, float* out)
     if (out) { out[0] = xn; out[1] = xx; out[2] = yn; out[3] = yx; }
     return xn <= -0.98f && xx >= 0.98f && yn <= -0.98f && yx >= 0.98f;
 }
+static u32 s_hud_comp_off = ~0u;           /* (wide) the target the composite drew into (the screen) */
 static int s_wide_fill = 1;               /* (dofov) PS3RECOMP_WIDE_FILL, read with PS3_ASPECT_HUD_AFTER */
 static unsigned long long s_wide_filled;  /* (dofov) draws after the composite that filled (the [widelog] line) */
 static int s_hud_n = -1, s_hud_after;
@@ -8202,10 +8203,13 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
              * PS3RECOMP_WIDE_ZRESET=0: the old rule (the host's present alone ends the HUD). */
             { static int zr = -1;
               if (zr < 0) { const char* e = getenv("PS3RECOMP_WIDE_ZRESET"); zr = !(e && e[0] == '0'); }
-              /* only a draw into a display-sized target: the HUD rule pins nothing else, and the
-               * title's other depth passes (the next frame's shadow maps) say nothing about it */
+              /* only a draw into a display-sized target (the HUD rule pins nothing else; the next
+               * frame's shadow maps say nothing about it) other than the one the composite drew into:
+               * the title's own HUD draws into that screen with depth writes on (fp 2921adcb9c915692),
+               * the next frame's scene into its G-buffer. */
               if (zr && s_hud_after && rs.depth_test && rs.depth_write && zslot != ENG_INVALID &&
-                  g.surfaces[target].w == g.width && g.surfaces[target].h == g.height) {
+                  g.surfaces[target].w == g.width && g.surfaces[target].h == g.height &&
+                  g.surfaces[target].offset != s_hud_comp_off) {
                   s_hud_after = 0;
                   static u32 said, n_reset; static u32 last_report;
                   n_reset++;
@@ -8225,7 +8229,8 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
             int composite = 0;
             for (int k = 0; k < s_hud_n; k++) if (fk && fk == s_hud_fp[k]) composite = 1;
             display = g.surfaces[target].w == g.width && g.surfaces[target].h == g.height;
-            if (composite) { s_hud_after = 1; s_hud_seen = s_hud_slice; s_hud_comp_vp = vk; s_ov_mode = 0; s_ov_cnt = 0; }
+            if (composite) { s_hud_after = 1; s_hud_seen = s_hud_slice; s_hud_comp_vp = vk; s_ov_mode = 0; s_ov_cnt = 0;
+                             s_hud_comp_off = g.surfaces[target].offset; }
             else if (display) hud = s_hud_after || s_ov_mode;
             /* (dofov) PS3RECOMP_WIDE_FILL (default 1): a draw after the composite that covers the whole guest
              * screen is a full-screen effect (the hurt overlay, fades, colour flashes), not a HUD piece: it fills
