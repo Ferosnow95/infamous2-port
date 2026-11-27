@@ -6318,8 +6318,21 @@ static int eng_gpu_light_blit(u32 location, u32 offset, u32 pitch, int dst_local
                 fprintf(stderr, ")\n");
             }
         }
-        const u32 snap = g.be->color_snapshot(g.be->user, g.surfaces[best].handle);
+        u32 snap = g.be->color_snapshot(g.be->user, g.surfaces[best].handle);
         if (!snap) return 0;
+        /* The backend keeps ONE copy per source surface and refills it wherever
+         * in the stream anyone asks (framebuffer fetch, a draw reading its own
+         * target -- on when the targets are scaled, as in a wide picture). The
+         * light and SSAO passes run later, when the composite first reads their
+         * output: when the next frame's G-buffer draws had refilled that copy
+         * by then, the passes lit a half-drawn normals buffer (one frame black
+         * but for a strip). A copy of the copy is refilled only here, so it
+         * holds the normals as they were at the blit -- what the depth input
+         * already does (a new texture per request). PS3RECOMP_ENG_GPU_LIGHT_SHARED=1:
+         * the shared copy (old). */
+        { static int shared = -1;
+          if (shared < 0) shared = getenv("PS3RECOMP_ENG_GPU_LIGHT_SHARED") ? 1 : 0;
+          if (!shared) { const u32 own = g.be->color_snapshot(g.be->user, snap); if (own) snap = own; } }
         s_gl.n_tex = snap; s_gl.w = g.surfaces[best].w; s_gl.h = g.surfaces[best].h;
         s_gl.have |= 1u;
     }
